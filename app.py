@@ -1,4 +1,5 @@
 from flask import Flask, request, jsonify, send_file
+from flask_cors import CORS
 import yt_dlp
 import os
 import uuid
@@ -8,10 +9,11 @@ import time
 from pathlib import Path
 
 app = Flask(__name__)
+CORS(app)  # ✅ حل مشكلة فشل الجلب
+
 DOWNLOAD_DIR = Path("downloads")
 DOWNLOAD_DIR.mkdir(exist_ok=True)
 
-# تنظيف تلقائي كل 30 دقيقة
 def cleanup():
     while True:
         time.sleep(1800)
@@ -24,18 +26,18 @@ def cleanup():
 threading.Thread(target=cleanup, daemon=True).start()
 
 def is_youtube(url):
-    return bool(re.match(r'^(https?:\/\/)?(www\.)?(youtube\.com\/(watch\?v=|embed\/|shorts\/)|youtu\.be\/)[a-zA-Z0-9_-]{11}', url))
+    return bool(re.match(r'^(https?:\/\/)?(www\.)?(youtube\.com\/(watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})', url))
+
+@app.after_request
+def add_cors(response):
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    response.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
+    response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+    return response
 
 @app.route('/')
 def home():
-    return jsonify({
-        'name': 'Yumi Download API',
-        'status': 'online',
-        'endpoints': {
-            'info': 'GET /api/info?url=...',
-            'download': 'POST /api/download'
-        }
-    })
+    return jsonify({'name': 'Yumi Download API', 'status': 'online'})
 
 @app.route('/api/info')
 def info():
@@ -44,67 +46,51 @@ def info():
         return jsonify({'error': 'رابط غير صالح'}), 400
     try:
         with yt_dlp.YoutubeDL({'quiet': True}) as ydl:
-            info = ydl.extract_info(url, download=False)
+            inf = ydl.extract_info(url, download=False)
         return jsonify({
-            'title': info.get('title'),
-            'duration': info.get('duration'),
-            'thumbnail': info.get('thumbnail'),
-            'uploader': info.get('uploader')
+            'title': inf.get('title'),
+            'duration': inf.get('duration'),
+            'thumbnail': inf.get('thumbnail'),
+            'uploader': inf.get('uploader')
         })
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-@app.route('/api/download', methods=['POST'])
+@app.route('/api/download', methods=['POST', 'OPTIONS'])
 def download():
+    if request.method == 'OPTIONS':
+        return '', 204
     data = request.json or {}
     url = data.get('url', '')
     fmt = data.get('format', 'video')
-    
     if not is_youtube(url):
         return jsonify({'error': 'رابط غير صالح'}), 400
-    
     file_id = str(uuid.uuid4())
     is_audio = fmt == 'audio'
-    ext = 'mp3' if is_audio else 'mp4'
     out_path = DOWNLOAD_DIR / f"{file_id}.%(ext)s"
-    
-    ydl_opts = {
-        'outtmpl': str(out_path),
-        'quiet': True,
-        'no_warnings': True,
-    }
-    
+    ydl_opts = {'outtmpl': str(out_path), 'quiet': True, 'no_warnings': True}
     if is_audio:
         ydl_opts.update({
             'format': 'bestaudio/best',
-            'postprocessors': [{
-                'key': 'FFmpegExtractAudio',
-                'preferredcodec': 'mp3',
-                'preferredquality': '192',
-            }]
+            'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '192'}]
         })
     else:
         ydl_opts['format'] = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'
         ydl_opts['merge_output_format'] = 'mp4'
-    
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-        
-        # البحث عن الملف الفعلي (قد يكون بامتداد مختلف)
-        actual_file = None
+            inf = ydl.extract_info(url, download=True)
+        actual = None
         for f in DOWNLOAD_DIR.iterdir():
             if f.stem == file_id:
-                actual_file = f
+                actual = f
                 break
-        
-        if not actual_file:
+        if not actual:
             return jsonify({'error': 'الملف غير موجود'}), 404
-        
         return jsonify({
             'success': True,
-            'title': info.get('title', 'فيديو'),
-            'downloadUrl': f'/download/{actual_file.name}'
+            'title': inf.get('title', 'فيديو'),
+            'downloadUrl': f'/download/{actual.name}'
         })
     except Exception as e:
         return jsonify({'error': str(e)}), 500
