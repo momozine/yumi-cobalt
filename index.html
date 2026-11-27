@@ -70,6 +70,7 @@
   }
   @keyframes sp { to { transform:rotate(360deg); } }
   footer { text-align:center; color:var(--g); margin-top:2rem; font-size:.8rem; }
+  @media (max-width:500px) { .opts { flex-direction:column; } }
 </style>
 </head>
 <body>
@@ -94,16 +95,16 @@
     <div class="res" id="res">
       <img id="th" alt="">
       <h3 id="ti"></h3>
-      <p id="me"></p>
-      <a class="dl" id="dl" download>⬇ تحميل الملف</a>
+      <p id="me">⏳ رابط التحميل صالح لوقت قصير — اضغط تحميل فوراً</p>
+      <a class="dl" id="dl" target="_blank" rel="noopener">⬇ تحميل الملف</a>
     </div>
   </div>
 
   <footer>© 2026 Yumi Download - نسختك الخاصة</footer>
 
 <script>
-// ⚠️ غيّر هذا الرابط إلى رابط Render الخاص بك
-const API_URL = 'https://yumi-download.onrender.com';
+// ⚠️ ضع رابط خادم Cobalt الخاص بك هنا
+const COBALT_URL = 'https://yumi-cobalt.onrender.com';
 
 const f=document.getElementById('f'), u=document.getElementById('u'),
       b=document.getElementById('b'), bt=document.getElementById('bt'),
@@ -118,33 +119,56 @@ document.querySelectorAll('.opt').forEach(o=>{
 });
 
 function ss(msg,t='info'){st.className=`st s ${t}`;st.textContent=msg;}
-
 function vid(url){return(url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/)||[])[1];}
+
+async function fetchRetry(url, opts, tries=2){
+  for(let i=0;i<=tries;i++){
+    try { return await fetch(url, opts); }
+    catch(e){
+      if(i===tries) throw e;
+      ss('⏳ الخادم يستيقظ... إعادة المحاولة','info');
+      await new Promise(r=>setTimeout(r,4000));
+    }
+  }
+}
 
 f.onsubmit=async e=>{
   e.preventDefault();
   st.classList.remove('s'); res.classList.remove('s');
   const url=u.value.trim(), id=vid(url);
   if(!id){ss('❌ رابط غير صالح!','er');return;}
-  
-  b.disabled=true; bt.innerHTML='<span class="ld"></span> جاري...';
-  ss('⏳ جاري المعالجة... قد يستغرق دقيقة','info');
-  
+
+  b.disabled=true; bt.innerHTML='<span class="ld"></span> جاري المعالجة...';
+  ss('⏳ جاري الاتصال بالخادم... (أول طلب قد يأخذ دقيقة)','info');
+
   try{
-    const r=await fetch(API_URL+'/api/download',{
+    const r = await fetchRetry(COBALT_URL + '/', {
       method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({url,format:m})
+      headers:{'Accept':'application/json','Content-Type':'application/json'},
+      body: JSON.stringify({
+        url: url,
+        downloadMode: m==='audio' ? 'audio' : 'auto',
+        audioFormat: 'mp3',
+        audioBitrate: '192',
+        videoQuality: '1080',
+        youtubeVideoCodec: 'h264',
+        filenameStyle: 'basic'
+      })
     });
-    const d=await r.json();
-    if(!r.ok) throw new Error(d.error||'فشل');
-    
+    const d = await r.json();
+
+    if(d.status==='error') throw new Error(d.error?.code || 'رفض الخادم الطلب');
+    if(d.status!=='tunnel' && d.status!=='redirect' && d.status!=='picker')
+      throw new Error('استجابة غير متوقعة');
+
+    let fileUrl = d.url;
+    if(d.status==='picker' && d.picker?.length) fileUrl = d.picker[0].url;
+
     document.getElementById('th').src=`https://img.youtube.com/vi/${id}/hqdefault.jpg`;
-    document.getElementById('ti').textContent=d.title||'فيديو';
-    document.getElementById('me').textContent=m==='audio'?'🎵 MP3 - 192kbps':'🎬 MP4 - HD';
-    document.getElementById('dl').href=API_URL+d.downloadUrl;
+    document.getElementById('ti').textContent = d.filename || 'فيديو من يوتيوب';
+    document.getElementById('dl').href = fileUrl;
     res.classList.add('s');
-    ss('✅ تم بنجاح! اضغط تحميل','ok');
+    ss('✅ جاهز! اضغط زر التحميل فوراً','ok');
   }catch(err){
     ss('❌ '+err.message,'er');
   }finally{
