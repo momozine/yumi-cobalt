@@ -18,7 +18,6 @@ DOWNLOAD_DIR.mkdir(exist_ok=True)
 COOKIES_FILE = Path("cookies.txt")
 
 def fix_cookies(text: str) -> str:
-    """إصلاح cookies إذا فسدت التابات أو الأسطر أثناء النسخ"""
     text = text.replace('\\n', '\n').replace('\\t', '\t')
     out = []
     for line in text.splitlines():
@@ -47,13 +46,17 @@ def cookie_lines():
                 if l.strip() and not l.startswith('#')])
 
 def base_opts():
-    opts = {'quiet': True, 'no_warnings': True}
-    if COOKIES_FILE.exists() and cookie_lines() > 0:
+    opts = {
+        'quiet': True,
+        'no_warnings': True,
+        'noplaylist': True,
+        # ✅ عدة مشغلات معاً = ضمان توفر التنسيقات
+        'extractor_args': {
+            'youtube': {'player_client': ['web', 'android_vr', 'tv', 'ios']}
+        },
+    }
+    if cookie_lines() > 0:
         opts['cookiefile'] = str(COOKIES_FILE)
-    else:
-        opts['extractor_args'] = {
-            'youtube': {'player_client': ['android_vr', 'tv', 'ios', 'mweb']}
-        }
     return opts
 
 def cleanup():
@@ -82,9 +85,27 @@ def home():
     return jsonify({
         'name': 'Yumi Download API',
         'status': 'online',
-        'cookies_loaded': COOKIES_FILE.exists() and cookie_lines() > 0,
+        'cookies_loaded': cookie_lines() > 0,
         'cookie_lines': cookie_lines()
     })
+
+# ✅ أداة تشخيص: تعرض التنسيقات المتاحة لأي فيديو
+@app.route('/api/debug')
+def debug():
+    url = request.args.get('url', '')
+    if not is_youtube(url):
+        return jsonify({'error': 'رابط غير صالح'}), 400
+    try:
+        with yt_dlp.YoutubeDL(base_opts()) as ydl:
+            inf = ydl.extract_info(url, download=False)
+        fmts = inf.get('formats') or []
+        return jsonify({
+            'title': inf.get('title'),
+            'n_formats': len(fmts),
+            'audio_formats': [f['format_id'] for f in fmts if f.get('acodec') != 'none'][-10:]
+        })
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
 
 @app.route('/api/info')
 def info():
@@ -120,11 +141,13 @@ def download():
     opts['outtmpl'] = str(out_path)
     if is_audio:
         opts.update({
-            'format': 'bestaudio/best',
+            # ✅ صيغة مفتوحة: أفضل صوت متاح مهما كان نوعه
+            'format': 'ba/b',
             'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '192'}]
         })
     else:
-        opts['format'] = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'
+        # ✅ صيغة مفتوحة: أفضل فيديو + أفضل صوت ثم دمجهما MP4
+        opts['format'] = 'bv*+ba/b'
         opts['merge_output_format'] = 'mp4'
 
     try:
