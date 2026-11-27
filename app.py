@@ -9,10 +9,52 @@ import time
 from pathlib import Path
 
 app = Flask(__name__)
-CORS(app)  # ✅ حل مشكلة فشل الجلب
+CORS(app)
 
 DOWNLOAD_DIR = Path("downloads")
 DOWNLOAD_DIR.mkdir(exist_ok=True)
+
+# ========== تحميل cookies وإصلاح صيغتها ==========
+COOKIES_FILE = Path("cookies.txt")
+
+def fix_cookies(text: str) -> str:
+    """إصلاح cookies إذا فسدت التابات أو الأسطر أثناء النسخ"""
+    text = text.replace('\\n', '\n').replace('\\t', '\t')
+    out = []
+    for line in text.splitlines():
+        line = line.rstrip()
+        if not line or line.startswith('#'):
+            out.append(line)
+            continue
+        if len(line.split('\t')) == 7:
+            out.append(line)
+            continue
+        parts = line.split()
+        if len(parts) == 7:
+            out.append('\t'.join(parts))
+        else:
+            out.append(line)
+    return '\n'.join(out)
+
+_env_cookies = os.environ.get("YOUTUBE_COOKIES", "").strip()
+if _env_cookies:
+    COOKIES_FILE.write_text(fix_cookies(_env_cookies))
+
+def cookie_lines():
+    if not COOKIES_FILE.exists():
+        return 0
+    return len([l for l in COOKIES_FILE.read_text().splitlines()
+                if l.strip() and not l.startswith('#')])
+
+def base_opts():
+    opts = {'quiet': True, 'no_warnings': True}
+    if COOKIES_FILE.exists() and cookie_lines() > 0:
+        opts['cookiefile'] = str(COOKIES_FILE)
+    else:
+        opts['extractor_args'] = {
+            'youtube': {'player_client': ['android_vr', 'tv', 'ios', 'mweb']}
+        }
+    return opts
 
 def cleanup():
     while True:
@@ -37,7 +79,12 @@ def add_cors(response):
 
 @app.route('/')
 def home():
-    return jsonify({'name': 'Yumi Download API', 'status': 'online'})
+    return jsonify({
+        'name': 'Yumi Download API',
+        'status': 'online',
+        'cookies_loaded': COOKIES_FILE.exists() and cookie_lines() > 0,
+        'cookie_lines': cookie_lines()
+    })
 
 @app.route('/api/info')
 def info():
@@ -45,7 +92,7 @@ def info():
     if not is_youtube(url):
         return jsonify({'error': 'رابط غير صالح'}), 400
     try:
-        with yt_dlp.YoutubeDL({'quiet': True}) as ydl:
+        with yt_dlp.YoutubeDL(base_opts()) as ydl:
             inf = ydl.extract_info(url, download=False)
         return jsonify({
             'title': inf.get('title'),
@@ -68,17 +115,20 @@ def download():
     file_id = str(uuid.uuid4())
     is_audio = fmt == 'audio'
     out_path = DOWNLOAD_DIR / f"{file_id}.%(ext)s"
-    ydl_opts = {'outtmpl': str(out_path), 'quiet': True, 'no_warnings': True}
+
+    opts = base_opts()
+    opts['outtmpl'] = str(out_path)
     if is_audio:
-        ydl_opts.update({
+        opts.update({
             'format': 'bestaudio/best',
             'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '192'}]
         })
     else:
-        ydl_opts['format'] = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'
-        ydl_opts['merge_output_format'] = 'mp4'
+        opts['format'] = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'
+        opts['merge_output_format'] = 'mp4'
+
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with yt_dlp.YoutubeDL(opts) as ydl:
             inf = ydl.extract_info(url, download=True)
         actual = None
         for f in DOWNLOAD_DIR.iterdir():
