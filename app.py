@@ -14,7 +14,7 @@ CORS(app)
 DOWNLOAD_DIR = Path("downloads")
 DOWNLOAD_DIR.mkdir(exist_ok=True)
 
-# ========== تحميل cookies وإصلاح صيغتها ==========
+# ========== تحميل cookies وإصلاحها ==========
 COOKIES_FILE = Path("cookies.txt")
 
 def fix_cookies(text: str) -> str:
@@ -37,7 +37,11 @@ def fix_cookies(text: str) -> str:
 
 _env_cookies = os.environ.get("YOUTUBE_COOKIES", "").strip()
 if _env_cookies:
-    COOKIES_FILE.write_text(fix_cookies(_env_cookies))
+    fixed = fix_cookies(_env_cookies)
+    # ✅ إضافة cookie الموافقة تلقائياً (تصلح "The page needs to be reloaded")
+    if 'SOCS' not in fixed:
+        fixed += '\n.youtube.com\tTRUE\t/\tTRUE\t0\tSOCS\tCAI'
+    COOKIES_FILE.write_text(fixed)
 
 def cookie_lines():
     if not COOKIES_FILE.exists():
@@ -50,7 +54,6 @@ def base_opts():
         'quiet': True,
         'no_warnings': True,
         'noplaylist': True,
-        # ✅ عدة مشغلات معاً = ضمان توفر التنسيقات
         'extractor_args': {
             'youtube': {'player_client': ['web', 'android_vr', 'tv', 'ios']}
         },
@@ -58,6 +61,19 @@ def base_opts():
     if cookie_lines() > 0:
         opts['cookiefile'] = str(COOKIES_FILE)
     return opts
+
+# ✅ إعادة محاولة تلقائية عند الأخطاء المؤقتة
+def run_ydl(opts, url, download=False, attempts=3):
+    last = None
+    for i in range(attempts):
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(url, download=download)
+        except Exception as e:
+            last = e
+            if i < attempts - 1:
+                time.sleep(2 + i * 2)
+    raise last
 
 def cleanup():
     while True:
@@ -89,15 +105,13 @@ def home():
         'cookie_lines': cookie_lines()
     })
 
-# ✅ أداة تشخيص: تعرض التنسيقات المتاحة لأي فيديو
 @app.route('/api/debug')
 def debug():
     url = request.args.get('url', '')
     if not is_youtube(url):
         return jsonify({'error': 'رابط غير صالح'}), 400
     try:
-        with yt_dlp.YoutubeDL(base_opts()) as ydl:
-            inf = ydl.extract_info(url, download=False)
+        inf = run_ydl(base_opts(), url)
         fmts = inf.get('formats') or []
         return jsonify({
             'title': inf.get('title'),
@@ -113,8 +127,7 @@ def info():
     if not is_youtube(url):
         return jsonify({'error': 'رابط غير صالح'}), 400
     try:
-        with yt_dlp.YoutubeDL(base_opts()) as ydl:
-            inf = ydl.extract_info(url, download=False)
+        inf = run_ydl(base_opts(), url)
         return jsonify({
             'title': inf.get('title'),
             'duration': inf.get('duration'),
@@ -141,18 +154,15 @@ def download():
     opts['outtmpl'] = str(out_path)
     if is_audio:
         opts.update({
-            # ✅ صيغة مفتوحة: أفضل صوت متاح مهما كان نوعه
             'format': 'ba/b',
             'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '192'}]
         })
     else:
-        # ✅ صيغة مفتوحة: أفضل فيديو + أفضل صوت ثم دمجهما MP4
         opts['format'] = 'bv*+ba/b'
         opts['merge_output_format'] = 'mp4'
 
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            inf = ydl.extract_info(url, download=True)
+        inf = run_ydl(opts, url, download=True)
         actual = None
         for f in DOWNLOAD_DIR.iterdir():
             if f.stem == file_id:
