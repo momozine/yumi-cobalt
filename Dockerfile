@@ -1,3 +1,3 @@
-FROM ghcr.io/imputnet/cobalt:current
+FROM ghcr.io/imputnet/cobalt:11.7.1-a636575
 ENV API_PORT=9000
 EXPOSE 9000
